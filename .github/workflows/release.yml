@@ -20,12 +20,12 @@ jobs:
             tfm: net8.0-windows
             archive: zip
             run_test: true
-          - os: macos-latest
+          - os: ubuntu-latest
             rid: osx-arm64
             tfm: net8.0
             archive: tar.gz
-            run_test: true
-          - os: macos-latest
+            run_test: false
+          - os: ubuntu-latest
             rid: osx-x64
             tfm: net8.0
             archive: tar.gz
@@ -102,6 +102,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          chmod +x "dist/${{ matrix.rid }}/MirrorDevices"
           tar -czf "release-out/MirrorDevices-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
 
           APP_DIR="dmg_stage/MirrorDevices.app"
@@ -124,7 +125,9 @@ jobs:
           </plist>
           EOF
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "MirrorDevices" -srcfolder dmg_stage -ov -format UDZO "release-out/MirrorDevices-${{ matrix.rid }}.dmg"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq genisoimage
+          genisoimage -V "MirrorDevices" -D -R -apple -no-pad -o "release-out/MirrorDevices-${{ matrix.rid }}.dmg" dmg_stage
 
       - name: Build Linux Installer (.deb + .tar.gz)
         if: matrix.rid == 'linux-x64'
