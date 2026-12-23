@@ -45,6 +45,17 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          RAW="${GITHUB_REF_NAME:-1.0.1}"
+          VER="${RAW#v}"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VER="1.0.1"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
       - name: Build and self-test
         shell: bash
         run: |
@@ -58,6 +69,7 @@ jobs:
             -o dist/${{ matrix.rid }}
           cp -r mcp dist/${{ matrix.rid }}/mcp
           cp README.md dist/${{ matrix.rid }}/README.md
+          mkdir -p release-out
           if [ "${{ matrix.run_test }}" = "true" ]; then
             if [ "${{ matrix.rid }}" = "win-x64" ]; then
               ./dist/${{ matrix.rid }}/MirrorDevices.exe --self-test
@@ -66,22 +78,89 @@ jobs:
             fi
           fi
 
-      - name: Package zip
-        if: matrix.archive == 'zip'
+      - name: Bundle scrcpy and build Windows Setup (.exe + .zip)
+        if: matrix.rid == 'win-x64'
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist/${{ matrix.rid }}/*" -DestinationPath "MirrorDevices-${{ matrix.rid }}.zip"
+          $ErrorActionPreference = "Stop"
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers @{ "User-Agent" = "MirrorDevices-CI" }
+          $asset = $rel.assets | Where-Object { $_.name -match "^scrcpy-win64-.*\.zip$" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "scrcpy.zip"
+          Expand-Archive -Path "scrcpy.zip" -DestinationPath "scrcpy_tmp" -Force
+          $inner = Get-ChildItem "scrcpy_tmp" -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Path "dist\win-x64\tools\scrcpy" -Force | Out-Null
+          Copy-Item "$($inner.FullName)\*" -Destination "dist\win-x64\tools\scrcpy" -Recurse -Force
 
-      - name: Package tar.gz
-        if: matrix.archive == 'tar.gz'
+          Compress-Archive -Path "dist\win-x64\*" -DestinationPath "release-out\MirrorDevices-win-x64.zip" -Force
+
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "packaging\MirrorDevices.iss"
+
+      - name: Build macOS Installer (.dmg + .tar.gz)
+        if: startsWith(matrix.rid, 'osx-')
         shell: bash
         run: |
-          tar -czf "MirrorDevices-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
+          set -e
+          tar -czf "release-out/MirrorDevices-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
+
+          APP_DIR="dmg_stage/MirrorDevices.app"
+          mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+          cp -r "dist/${{ matrix.rid }}/." "$APP_DIR/Contents/MacOS/"
+          chmod +x "$APP_DIR/Contents/MacOS/MirrorDevices"
+          cat > "$APP_DIR/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>MirrorDevices</string>
+            <key>CFBundleDisplayName</key><string>MirrorDevices</string>
+            <key>CFBundleIdentifier</key><string>com.mirrordevices.app</string>
+            <key>CFBundleVersion</key><string>${{ steps.ver.outputs.version }}</string>
+            <key>CFBundleShortVersionString</key><string>${{ steps.ver.outputs.version }}</string>
+            <key>CFBundleExecutable</key><string>MirrorDevices</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict>
+          </plist>
+          EOF
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "MirrorDevices" -srcfolder dmg_stage -ov -format UDZO "release-out/MirrorDevices-${{ matrix.rid }}.dmg"
+
+      - name: Build Linux Installer (.deb + .tar.gz)
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          set -e
+          tar -czf "release-out/MirrorDevices-${{ matrix.rid }}.tar.gz" -C "dist/${{ matrix.rid }}" .
+
+          DEB_ROOT="deb_stage"
+          mkdir -p "$DEB_ROOT/DEBIAN" "$DEB_ROOT/usr/local/lib/mirrordevices" "$DEB_ROOT/usr/local/bin" "$DEB_ROOT/usr/share/applications"
+          cp -r "dist/${{ matrix.rid }}/." "$DEB_ROOT/usr/local/lib/mirrordevices/"
+          chmod +x "$DEB_ROOT/usr/local/lib/mirrordevices/MirrorDevices"
+          ln -s /usr/local/lib/mirrordevices/MirrorDevices "$DEB_ROOT/usr/local/bin/mirrordevices"
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: mirrordevices
+          Version: ${{ steps.ver.outputs.version }}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: MirrorDevices
+          Description: Lightweight Android/PDA screen mirroring and Control API host
+          EOF
+          cat > "$DEB_ROOT/usr/share/applications/mirrordevices.desktop" <<EOF
+          [Desktop Entry]
+          Name=MirrorDevices
+          Exec=/usr/local/bin/mirrordevices
+          Type=Application
+          Terminal=true
+          Categories=Utility;
+          EOF
+          dpkg-deb --build "$DEB_ROOT" "release-out/MirrorDevices-linux-x64.deb"
 
       - uses: actions/upload-artifact@v4
         with:
           name: MirrorDevices-${{ matrix.rid }}
-          path: MirrorDevices-${{ matrix.rid }}.${{ matrix.archive }}
+          path: release-out/*
 
   release:
     needs: build

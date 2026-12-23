@@ -29,8 +29,8 @@ dotnet run -c Release
 ```
 
 ## Release Builds
-Pushing a version tag (`v*`, e.g. `v1.0.0`) automatically builds and publishes archives for:
-- Windows (`win-x64`)
-- macOS Apple Silicon (`osx-arm64`)
-- macOS Intel (`osx-x64`)
-- Linux (`linux-x64`)
+Pushing a version tag (`v*`, e.g. `v1.0.1`) automatically builds and publishes installers + portable archives for:
+- Windows (`MirrorDevices-Setup-win-x64.exe` with bundled `scrcpy` & `adb`, plus `MirrorDevices-win-x64.zip`)
+- macOS Apple Silicon (`MirrorDevices-osx-arm64.dmg` + `.tar.gz`)
+- macOS Intel (`MirrorDevices-osx-x64.dmg` + `.tar.gz`)
+- Linux (`MirrorDevices-linux-x64.deb` + `.tar.gz`)
